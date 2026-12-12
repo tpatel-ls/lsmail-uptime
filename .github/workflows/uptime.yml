@@ -65,7 +65,7 @@ jobs:
 
           Checked: $HEALTH_URL
 
-          What to do: see MINI-PRODUCTION-RUNBOOK.md (is the Mac mini on and awake? is Tailscale up? \`launchctl print gui/\$(id -u)/com.lsg.lsmail.org-service\`). The apps keep checking mail themselves meanwhile. This issue closes by itself when the service answers again."
+          What to do: see MINI-PRODUCTION-RUNBOOK.md (is the Mac mini on and awake? is Tailscale up? \`launchctl print gui/\$(id -u)/com.lsglobalgroup.lsmail.org-service\`). The apps keep checking mail themselves meanwhile. This issue closes by itself when the service answers again."
           fi
           exit 1
 
