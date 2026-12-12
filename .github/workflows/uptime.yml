@@ -1,0 +1,90 @@
+# Checks the LS Mail org service from outside every 5 minutes. Two failures a
+# minute apart open (or add to) an issue labelled "down", so GitHub emails the
+# owner; the next good check closes it. No secrets: the health route answers
+# 401 with the service's own error without a sign-in, and that answer is what
+# "up" means here (the service itself answered, through Tailscale Funnel).
+name: Org service uptime
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "Check this URL instead (for a test)"
+        required: false
+
+permissions:
+  issues: write
+  contents: write
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+env:
+  HEALTH_URL: ${{ inputs.url || 'https://jamess-mac-mini.tail7e0fa0.ts.net:8443/v1/health' }}
+  OWNER: tpatel-ls
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Check twice, a minute apart
+        id: check
+        run: |
+          up() {
+            code=$(curl -s -m 20 -o body.json -w '%{http_code}' "$HEALTH_URL" || echo 000)
+            echo "HTTP $code"
+            [ "$code" = 401 ] && grep -q '"authentication_error"' body.json && return 0
+            [ "$code" = 200 ] && return 0
+            return 1
+          }
+          if up; then echo "state=up" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "First check failed; checking again in 60 s."
+          sleep 60
+          if up; then echo "state=up" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "state=down" >> "$GITHUB_OUTPUT"
+          echo "detail=HTTP ${code} at $(date -u '+%F %T') UTC" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update the issue
+        if: steps.check.outputs.state == 'down'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DETAIL: ${{ steps.check.outputs.detail }}
+        run: |
+          gh label create down --color B60205 --description "The org service is not answering" -R "$GITHUB_REPOSITORY" 2>/dev/null || true
+          open=$(gh issue list -R "$GITHUB_REPOSITORY" --label down --state open --json number --jq '.[0].number')
+          if [ -n "$open" ]; then
+            gh issue comment "$open" -R "$GITHUB_REPOSITORY" --body "Still down: $DETAIL."
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --label down \
+              --title "LS Mail org service is down" \
+              --body "@$OWNER The org service did not answer two checks a minute apart: $DETAIL.
+
+          Checked: $HEALTH_URL
+
+          What to do: see MINI-PRODUCTION-RUNBOOK.md (is the Mac mini on and awake? is Tailscale up? \`launchctl print gui/\$(id -u)/com.lsg.lsmail.org-service\`). The apps keep checking mail themselves meanwhile. This issue closes by itself when the service answers again."
+          fi
+          exit 1
+
+      - name: Close on recovery
+        if: steps.check.outputs.state == 'up'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for n in $(gh issue list -R "$GITHUB_REPOSITORY" --label down --state open --json number --jq '.[].number'); do
+            gh issue close "$n" -R "$GITHUB_REPOSITORY" --comment "Back up at $(date -u '+%F %T') UTC."
+          done
+
+      - name: Keep the schedule alive
+        # GitHub turns off a public repository's schedules after 60 days
+        # without a commit: one empty commit on the 1st of each month.
+        if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+        run: |
+          if [ "$(date -u +%d)" = "01" ] && [ "$(date -u +%H%M)" \< "0005" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "Keep the uptime schedule alive" && git push
+          fi
